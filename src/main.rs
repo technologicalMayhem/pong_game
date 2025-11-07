@@ -2,7 +2,7 @@ use std::f32::consts::PI;
 
 use bevy::{
     math::bounding::{Aabb2d, BoundingVolume, IntersectsVolume},
-    prelude::*,
+    prelude::*, window::PrimaryWindow,
 };
 
 const MAX_BOUNCE_ANGLE: f32 = 3.0 * PI / 12.0;
@@ -13,7 +13,7 @@ const PADDLE_CLAMP: f32 = 77.5;
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, change_window_mode))
         .add_systems(
             Update,
             (
@@ -54,6 +54,13 @@ fn setup(
     commands.insert_resource(Sounds::new(asset_server));
 }
 
+fn change_window_mode(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    // Query returns one window typically.
+    for mut window in windows.iter_mut() {
+        window.present_mode = bevy::window::PresentMode::AutoNoVsync;
+    }
+}
+
 #[derive(Component)]
 struct Ball;
 
@@ -78,7 +85,7 @@ impl BallBundle {
             material: MeshMaterial2d(materials.add(Color::hsl(0.0, 0.0, 1.0))),
             transform: Transform::from_xyz(0.0, 0.0, 0.0),
             collider: Collider::new(20.0, 20.0),
-            inertia: Inertia(Vec2::X * BALL_SPEED),
+            inertia: Inertia { motion: Vec2::X * BALL_SPEED, speed_factor: 1.0 },
         }
     }
 }
@@ -191,7 +198,10 @@ impl Collider {
 }
 
 #[derive(Component)]
-struct Inertia(Vec2);
+struct Inertia{
+    motion: Vec2,
+    speed_factor: f32,
+}
 
 #[derive(Component)]
 struct GameArea;
@@ -275,7 +285,7 @@ fn move_paddle(
 
 fn move_ball(time: Res<Time>, mut query: Query<(&mut Transform, &Inertia), With<Ball>>) {
     for (mut trans, inertia) in query.iter_mut() {
-        let motion = inertia.0 * time.delta_secs();
+        let motion = inertia.motion * time.delta_secs();
         trans.translation.x += motion.x;
         trans.translation.y += motion.y;
     }
@@ -303,15 +313,16 @@ fn handle_paddle_collision(
                 } else {
                     -1.0
                 };
-                let ball_vx = direction * bounce_angle.cos() * BALL_SPEED;
-                let ball_vy = bounce_angle.sin() * BALL_SPEED;
+                inertia.speed_factor += 0.05;
+                let ball_vx = direction * bounce_angle.cos() * BALL_SPEED * inertia.speed_factor;
+                let ball_vy = bounce_angle.sin() * BALL_SPEED * inertia.speed_factor;
 
                 commands.spawn((
                     AudioPlayer::new(sounds.paddle.clone()),
                     PlaybackSettings::DESPAWN,
                 ));
 
-                inertia.0 = Vec2 {
+                inertia.motion = Vec2 {
                     x: ball_vx,
                     y: ball_vy,
                 };
@@ -336,7 +347,7 @@ fn handle_wall_collision(
                     ball_trans.translation.y = wall_trans.translation.y + distance;
                 }
 
-                inertia.0.y = -inertia.0.y;
+                inertia.motion.y = -inertia.motion.y;
             }
         }
     }
@@ -344,14 +355,14 @@ fn handle_wall_collision(
 
 fn reset_ball(
     game_area: Single<(&Transform, &Collider), (With<GameArea>, Without<Ball>)>,
-    mut ball: Query<(&mut Transform, &Collider), (With<Ball>, Without<GameArea>)>,
+    mut ball: Query<(&mut Transform, &Collider, &mut Inertia), (With<Ball>, Without<GameArea>)>,
     mut scores: ResMut<Scores>,
     sounds: Res<Sounds>,
     mut commands: Commands,
 ) {
     let (area_trans, area_collider) = game_area.into_inner();
     let area_aabb = area_collider.get_aabb(area_trans);
-    for (mut ball_trans, ball_collider) in ball.iter_mut() {
+    for (mut ball_trans, ball_collider, mut inertia) in ball.iter_mut() {
         let ball_aabb = ball_collider.get_aabb(&ball_trans);
         if !area_aabb.contains(&ball_aabb) {
             if ball_trans.translation.x.is_sign_positive() {
@@ -364,6 +375,8 @@ fn reset_ball(
                 PlaybackSettings::DESPAWN,
             ));
             ball_trans.translation = Vec3::ZERO;
+            inertia.speed_factor = 1.0;
+            inertia.motion = inertia.motion.normalize() * BALL_SPEED;
         }
     }
 }
